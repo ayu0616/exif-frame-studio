@@ -385,7 +385,7 @@
     }
 
     // --- Core Canvas Renderer ---
-    function renderFramedCanvas(canvas, img, design, exif, targetMaxDim) {
+    function renderFramedCanvas(canvas, img, design, exif, targetMaxDim, squareOutput = false) {
       if (!canvas || !img || !img.naturalWidth || !exif) return;
 
       const srcW = img.naturalWidth;
@@ -417,31 +417,36 @@
 
       const canvasW = photoW + sidePad * 2;
       const canvasH = topPad + photoH + footerH + bottomExtra;
+      const outputW = squareOutput ? Math.max(canvasW, canvasH) : canvasW;
+      const outputH = squareOutput ? Math.max(canvasW, canvasH) : canvasH;
+      const offsetX = Math.round((outputW - canvasW) / 2);
+      const offsetY = Math.round((outputH - canvasH) / 2);
 
-      canvas.width = Math.max(1, canvasW);
-      canvas.height = Math.max(1, canvasH);
+      canvas.width = Math.max(1, outputW);
+      canvas.height = Math.max(1, outputH);
 
       const ctx = canvas.getContext("2d");
-      ctx.clearRect(0, 0, canvasW, canvasH);
+      ctx.clearRect(0, 0, outputW, outputH);
 
       // 1. Background fill
       if (isGlass) {
         ctx.save();
-        const coverScale = Math.max(canvasW / srcW, canvasH / srcH) * 1.18;
+        const coverScale = Math.max(outputW / srcW, outputH / srcH) * 1.18;
         const bw = srcW * coverScale;
         const bh = srcH * coverScale;
-        const bx = (canvasW - bw) / 2;
-        const by = (canvasH - bh) / 2;
+        const bx = (outputW - bw) / 2;
+        const by = (outputH - bh) / 2;
         ctx.filter = `blur(${Math.max(16, Math.round(ref * 0.045))}px) saturate(1.25)`;
         ctx.drawImage(img, bx, by, bw, bh);
         ctx.restore();
 
         ctx.fillStyle = "rgba(10, 12, 16, 0.42)";
-        ctx.fillRect(0, 0, canvasW, canvasH);
+        ctx.fillRect(0, 0, outputW, outputH);
       } else {
         ctx.fillStyle = design.bgColor;
-        ctx.fillRect(0, 0, canvasW, canvasH);
+        ctx.fillRect(0, 0, outputW, outputH);
       }
+      ctx.translate(offsetX, offsetY);
 
       // 2. Draw photo
       const imgX = sidePad;
@@ -766,6 +771,7 @@
       const [exportFormat, setExportFormat] = useState("image/jpeg");
       const [exportQuality, setExportQuality] = useState(95);
       const [exportMaxDim, setExportMaxDim] = useState(0);
+      const [squareOutput, setSquareOutput] = useState(false);
       const [batchProgress, setBatchProgress] = useState(null);
 
       const canvasRef = useRef(null);
@@ -847,8 +853,8 @@
 
       useEffect(() => {
         if (!canvasRef.current || !activeImgObj) return;
-        renderFramedCanvas(canvasRef.current, activeImgObj, design, activeExif, 1600);
-      }, [activeImgObj, design, activeExif, fontsReady]);
+        renderFramedCanvas(canvasRef.current, activeImgObj, design, activeExif, 1600, squareOutput);
+      }, [activeImgObj, design, activeExif, fontsReady, squareOutput]);
 
       useEffect(() => {
         const onKeyDown = (e) => {
@@ -1112,7 +1118,7 @@
       const handleDownloadCurrent = async () => {
         if (!activeImgObj || batchProgress) return;
         const off = document.createElement("canvas");
-        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null);
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, squareOutput);
 
         const ext = getExtFromMime(exportFormat);
         const quality = exportFormat === "image/png" ? undefined : exportQuality / 100;
@@ -1135,7 +1141,7 @@
       const handleShareCurrent = async () => {
         if (!activeImgObj || batchProgress) return;
         const off = document.createElement("canvas");
-        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null);
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, squareOutput);
 
         const ext = getExtFromMime(exportFormat);
         const quality = exportFormat === "image/png" ? undefined : exportQuality / 100;
@@ -1187,7 +1193,7 @@
             await new Promise((r) => setTimeout(r, 0));
 
             const img = await loadImageElement(item.src);
-            renderFramedCanvas(off, img, design, item.exif, maxDim);
+            renderFramedCanvas(off, img, design, item.exif, maxDim, squareOutput);
             const blob = await canvasToBlobAsync(off, exportFormat, quality);
             if (blob) {
               files.push(new File([blob], getUniqueName(item.name), { type: exportFormat }));
@@ -1234,7 +1240,7 @@
               await new Promise((r) => setTimeout(r, 0));
 
               const img = await loadImageElement(item.src);
-              renderFramedCanvas(off, img, design, item.exif, maxDim);
+              renderFramedCanvas(off, img, design, item.exif, maxDim, squareOutput);
               const blob = await canvasToBlobAsync(off, exportFormat, quality);
               if (blob) {
                 zip.file(getUniqueName(item.name), blob);
@@ -1257,7 +1263,7 @@
               const item = items[i];
               setBatchProgress({ done: i, total: items.length, label: `保存中: ${item.name}` });
               const img = await loadImageElement(item.src);
-              renderFramedCanvas(off, img, design, item.exif, maxDim);
+              renderFramedCanvas(off, img, design, item.exif, maxDim, squareOutput);
               const blob = await canvasToBlobAsync(off, exportFormat, quality);
               if (blob) {
                 const url = URL.createObjectURL(blob);
@@ -1284,7 +1290,7 @@
       const handleCopyClipboard = async () => {
         if (!activeImgObj) return;
         const off = document.createElement("canvas");
-        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null);
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, squareOutput);
         try {
           const blob = await canvasToBlobAsync(off, "image/png");
           await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
@@ -1620,6 +1626,32 @@
                   {exportFormat !== "image/png" && (
                     <SliderRow label="画質" value={exportQuality} min={60} max={100} unit="%" onChange={setExportQuality} />
                   )}
+
+                  <section className="space-y-2">
+                    <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">出力の形</h2>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {[
+                        { val: false, label: "元の比率" },
+                        { val: true, label: "正方形 1:1（Instagram用）" },
+                      ].map((opt) => (
+                        <button
+                          key={String(opt.val)}
+                          type="button"
+                          onClick={() => setSquareOutput(opt.val)}
+                          className={`rounded-lg border py-2 text-xs font-medium transition-colors cursor-pointer ${
+                            squareOutput === opt.val
+                              ? "border-blue-500 bg-blue-500/15 text-blue-300"
+                              : "border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    {squareOutput && (
+                      <p className="text-[11px] leading-relaxed text-slate-400">写真は切り取らず、背景色（ガラステンプレートではぼかし背景）で余白を足して正方形にします。プレビューにも反映されます。</p>
+                    )}
+                  </section>
 
                   <section className="space-y-2">
                     <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">出力解像度（元写真の長辺基準）</h2>
