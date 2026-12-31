@@ -1,0 +1,1912 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EXIF Frame Studio - 撮影情報フレームメーカー（一括処理・共有対応）</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React 18 -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel Standalone -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- exifr (EXIF Parser) -->
+  <script src="https://cdn.jsdelivr.net/npm/exifr@7/dist/full.umd.js"></script>
+  <!-- JSZip (Batch ZIP Export) -->
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&family=Noto+Sans+JP:wght@400;500;700&family=Playfair+Display:ital,wght@0,500;0,700;1,500&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Inter", "Noto Sans JP", -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #0e1014;
+      color: #f3f4f6;
+      -webkit-font-smoothing: antialiased;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #2e3340; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #434a5e; }
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 4px;
+      border-radius: 9999px;
+      background: #2b303c;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #60a5fa;
+      cursor: pointer;
+      border: 2px solid #0e1014;
+      box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.25);
+    }
+    .canvas-stage {
+      background-image:
+        radial-gradient(circle at 20% 20%, rgba(59,130,246,0.06), transparent 45%),
+        radial-gradient(circle at 80% 80%, rgba(168,85,247,0.05), transparent 45%);
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback, useMemo } = React;
+
+    // --- Templates Definition ---
+    const TEMPLATES = [
+      { id: "classic", name: "Classic", desc: "王道の白フッター", bg: "#ffffff", text: "#0a0a0a", sub: "#969696", outerPad: 0, radius: 0, shadow: false },
+      { id: "gallery", name: "Gallery", desc: "額縁スタイル", bg: "#f8f8f6", text: "#141414", sub: "#858585", outerPad: 42, radius: 0, shadow: true },
+      { id: "dark",    name: "Dark",    desc: "クールな黒背景", bg: "#0d0e11", text: "#f5f5f5", sub: "#8a8f98", outerPad: 0, radius: 0, shadow: false },
+      { id: "center",  name: "Center",  desc: "中央揃え・雑誌風", bg: "#ffffff", text: "#111111", sub: "#888888", outerPad: 32, radius: 0, shadow: false },
+      { id: "glass",   name: "Glass",   desc: "ぼかし背景", bg: "#111111", text: "#ffffff", sub: "rgba(255,255,255,0.72)", outerPad: 58, radius: 18, shadow: true },
+      { id: "accent",  name: "Accent",  desc: "縦ライン装飾", bg: "#ffffff", text: "#111111", sub: "#8e8e93", outerPad: 28, radius: 6, shadow: true },
+    ];
+
+    const FONT_OPTIONS = [
+      { id: "sans",  label: "Sans",  family: '"Inter", "Noto Sans JP", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif' },
+      { id: "serif", label: "Serif", family: '"Playfair Display", "Noto Sans JP", Georgia, serif' },
+      { id: "mono",  label: "Mono",  family: '"JetBrains Mono", "Noto Sans JP", monospace' },
+    ];
+
+    // --- Sample Default EXIF ---
+    const SAMPLE_EXIF = {
+      camera: "Canon EOS R6m2",
+      lens: "RF70-200mm F2.8 L IS USM",
+      focalLength: "135mm",
+      aperture: "f/3.2",
+      shutter: "1/15s",
+      iso: "ISO100",
+      date: "2025.03.05",
+      time: "16:38:43",
+    };
+
+    // --- Sony α Model Code Mapping ---
+    const SONY_MODEL_MAP = {
+      "ILCE-1":      "α1",
+      "ILCE-1M2":    "α1 II",
+      "ILCE-9":      "α9",
+      "ILCE-9M2":    "α9 II",
+      "ILCE-9M3":    "α9 III",
+      "ILCE-7":      "α7",
+      "ILCE-7M2":    "α7 II",
+      "ILCE-7M3":    "α7 III",
+      "ILCE-7M4":    "α7 IV",
+      "ILCE-7M5":    "α7 V",
+      "ILCE-7R":     "α7R",
+      "ILCE-7RM2":   "α7R II",
+      "ILCE-7RM3":   "α7R III",
+      "ILCE-7RM3A":  "α7R IIIA",
+      "ILCE-7RM4":   "α7R IV",
+      "ILCE-7RM4A":  "α7R IVA",
+      "ILCE-7RM5":   "α7R V",
+      "ILCE-7RM6":   "α7R VI",
+      "ILCE-7S":     "α7S",
+      "ILCE-7SM2":   "α7S II",
+      "ILCE-7SM3":   "α7S III",
+      "ILCE-7C":     "α7C",
+      "ILCE-7CM2":   "α7C II",
+      "ILCE-7CR":    "α7CR",
+      "ILCE-5000":   "α5000",
+      "ILCE-5100":   "α5100",
+      "ILCE-6000":   "α6000",
+      "ILCE-6100":   "α6100",
+      "ILCE-6300":   "α6300",
+      "ILCE-6400":   "α6400",
+      "ILCE-6500":   "α6500",
+      "ILCE-6600":   "α6600",
+      "ILCE-6700":   "α6700",
+      "ILCA-99M2":   "α99 II",
+      "ILCA-77M2":   "α77 II",
+      "ILCA-68":     "α68",
+      "SLT-A99V":    "α99",
+      "SLT-A99":     "α99",
+      "SLT-A77V":    "α77",
+      "SLT-A77":     "α77",
+      "SLT-A65V":    "α65",
+      "SLT-A65":     "α65",
+      "SLT-A58":     "α58",
+      "SLT-A57":     "α57",
+      "SLT-A55V":    "α55",
+      "SLT-A37":     "α37",
+      "SLT-A35":     "α35",
+      "SLT-A33":     "α33",
+      "ILCE-FX3":    "FX3",
+      "ILME-FX3":    "FX3",
+      "ILCE-FX30":   "FX30",
+      "ILME-FX30":   "FX30",
+      "ILCZV-E10":   "ZV-E10",
+      "ILCZV-E10M2": "ZV-E10 II",
+      "ZV-E10M2":    "ZV-E10 II",
+    };
+
+    const ROMAN_MAP = {
+      "2": "II", "3": "III", "4": "IV", "5": "V",
+      "6": "VI", "7": "VII", "8": "VIII", "9": "IX",
+    };
+
+    function convertSonyModelToAlpha(model) {
+      const raw = (model || "").trim();
+      if (!raw) return "";
+      const upper = raw.toUpperCase();
+      if (SONY_MODEL_MAP[upper]) return SONY_MODEL_MAP[upper];
+
+      const m = upper.match(/^(?:ILCE|ILCA)-(\d+[A-Z]*?)(?:M([2-9]))?(A?)$/);
+      if (m) {
+        const base = m[1];
+        const mark = m[2] ? ` ${ROMAN_MAP[m[2]] || `M${m[2]}`}` : "";
+        const suffix = m[3] || "";
+        return `α${base}${mark}${suffix}`;
+      }
+      return raw;
+    }
+
+    function detectBrandColor(cameraName) {
+      const s = (cameraName || "").toLowerCase();
+      if (s.includes("canon")) return "#d6001c";
+      if (s.includes("nikon")) return "#e6b800";
+      if (s.includes("sony") || s.startsWith("α")) return "#ea580c";
+      if (s.includes("fuji")) return "#009a44";
+      if (s.includes("leica")) return "#e20612";
+      if (s.includes("olympus") || s.includes("om-")) return "#004691";
+      if (s.includes("panasonic") || s.includes("lumix")) return "#0052cc";
+      if (s.includes("ricoh") || s.includes("pentax")) return "#c8102e";
+      if (s.includes("hasselblad")) return "#111111";
+      return "#2563eb";
+    }
+
+    function formatShutterSpeed(val) {
+      if (!val || isNaN(val)) return "";
+      if (val >= 1) {
+        const rounded = Math.round(val * 10) / 10;
+        return `${rounded}s`;
+      }
+      const denom = Math.round(1 / val);
+      return denom > 0 ? `1/${denom}s` : `${val}s`;
+    }
+
+    function formatExifDateTime(raw) {
+      if (!raw) return { date: "", time: "" };
+      if (raw instanceof Date && !isNaN(raw)) {
+        const pad = (n) => String(n).padStart(2, "0");
+        return {
+          date: `${raw.getFullYear()}.${pad(raw.getMonth() + 1)}.${pad(raw.getDate())}`,
+          time: `${pad(raw.getHours())}:${pad(raw.getMinutes())}:${pad(raw.getSeconds())}`,
+        };
+      }
+      const str = String(raw);
+      const match = str.match(/(\d{4})[:/-](\d{2})[:/-](\d{2})[\sT]+(\d{2}):(\d{2})(?::(\d{2}))?/);
+      if (match) {
+        return {
+          date: `${match[1]}.${match[2]}.${match[3]}`,
+          time: `${match[4]}:${match[5]}:${match[6] || "00"}`,
+        };
+      }
+      return { date: str, time: "" };
+    }
+
+    function buildCameraName(make, model, useAlphaName = true) {
+      const mk = (make || "").trim();
+      let md = (model || "").trim();
+
+      if (useAlphaName && (mk.toLowerCase().includes("sony") || /^(ilce|ilca|slt|ilczv)-/i.test(md))) {
+        md = convertSonyModelToAlpha(md);
+      }
+
+      if (!mk && !md) return "";
+      if (!mk) return md;
+      if (!md) return mk;
+      if (md.toLowerCase().startsWith(mk.toLowerCase())) return md;
+      const firstWord = mk.split(/\s+/)[0].toLowerCase();
+      if (md.toLowerCase().startsWith(firstWord)) return md;
+      return `${mk} ${md}`;
+    }
+
+    function pickFocalLength(focal35, focalActual, mode = "35mm") {
+      if (mode === "35mm") return focal35 || focalActual || "";
+      return focalActual || focal35 || "";
+    }
+
+    function loadImageElement(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = (err) => reject(err);
+        img.src = src;
+      });
+    }
+
+    function canvasToBlobAsync(canvas, mime, quality) {
+      return new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+    }
+
+    function getStampForFilename() {
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+    }
+
+    function getExtFromMime(mime) {
+      if (mime === "image/png") return "png";
+      if (mime === "image/webp") return "webp";
+      return "jpg";
+    }
+
+    function canShareFileList(files) {
+      try {
+        return Boolean(
+          typeof navigator !== "undefined" &&
+          typeof navigator.share === "function" &&
+          typeof navigator.canShare === "function" &&
+          navigator.canShare({ files })
+        );
+      } catch {
+        return false;
+      }
+    }
+
+    // Generate sample image
+    function createSampleImageDataUrl() {
+      const c = document.createElement("canvas");
+      const w = 1200, h = 800;
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext("2d");
+
+      const sky = ctx.createLinearGradient(0, 0, 0, h * 0.68);
+      sky.addColorStop(0, "#cfd8e3");
+      sky.addColorStop(0.42, "#e8edf2");
+      sky.addColorStop(0.75, "#f3e9df");
+      sky.addColorStop(1, "#e6d2c1");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, w, h);
+
+      const drawCloud = (x, y, rx, ry, color, alpha) => {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      };
+      drawCloud(260, 120, 420, 58, "#8c96a6", 0.35);
+      drawCloud(820, 210, 540, 42, "#9ca6b5", 0.28);
+      drawCloud(600, 340, 680, 28, "#b0b8c4", 0.25);
+      drawCloud(180, 280, 360, 22, "#ffffff", 0.45);
+
+      ctx.beginPath();
+      ctx.moveTo(0, 560);
+      ctx.bezierCurveTo(180, 430, 340, 455, 520, 495);
+      ctx.bezierCurveTo(720, 535, 920, 460, 1200, 510);
+      ctx.lineTo(1200, 620);
+      ctx.lineTo(0, 620);
+      ctx.closePath();
+      const mtGrad = ctx.createLinearGradient(0, 430, 0, 620);
+      mtGrad.addColorStop(0, "#4e5c78");
+      mtGrad.addColorStop(1, "#7b8496");
+      ctx.fillStyle = mtGrad;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(0, 575);
+      ctx.bezierCurveTo(200, 515, 420, 545, 650, 535);
+      ctx.bezierCurveTo(880, 525, 1060, 505, 1200, 540);
+      ctx.lineTo(1200, 630);
+      ctx.lineTo(0, 630);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(48, 57, 74, 0.72)";
+      ctx.fill();
+
+      const ground = ctx.createLinearGradient(0, 585, 0, h);
+      ground.addColorStop(0, "#2f3136");
+      ground.addColorStop(0.18, "#8c5733");
+      ground.addColorStop(0.32, "#393e46");
+      ground.addColorStop(0.45, "#1f2328");
+      ground.addColorStop(0.62, "#593d29");
+      ground.addColorStop(0.85, "#874e28");
+      ground.addColorStop(1, "#3d2515");
+      ctx.fillStyle = ground;
+      ctx.fillRect(0, 585, w, h - 585);
+
+      const streaks = [
+        [602, 5, "rgba(255,255,255,0.22)"],
+        [635, 14, "rgba(210,130,65,0.38)"],
+        [662, 6, "rgba(180,200,220,0.45)"],
+        [698, 4, "rgba(255,255,255,0.25)"],
+        [724, 16, "rgba(200,115,50,0.35)"],
+        [760, 8, "rgba(20,20,20,0.4)"],
+      ];
+      streaks.forEach(([y, hh, col]) => {
+        ctx.fillStyle = col;
+        ctx.fillRect(0, y, w, hh);
+      });
+
+      const sunGlow = ctx.createRadialGradient(840, 440, 8, 840, 440, 260);
+      sunGlow.addColorStop(0, "rgba(255, 248, 232, 0.72)");
+      sunGlow.addColorStop(0.35, "rgba(255, 224, 185, 0.28)");
+      sunGlow.addColorStop(1, "rgba(255, 224, 185, 0)");
+      ctx.fillStyle = sunGlow;
+      ctx.fillRect(540, 140, 600, 500);
+
+      ctx.save();
+      ctx.fillStyle = "rgba(20,24,33,0.42)";
+      ctx.font = '600 18px "Inter", "Noto Sans JP", sans-serif';
+      ctx.fillText("SAMPLE IMAGE — 画像を複数ドロップして一括処理できます", 36, 48);
+      ctx.restore();
+
+      return c.toDataURL("image/jpeg", 0.92);
+    }
+
+    function traceRoundRect(ctx, x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.lineTo(x + w - rr, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+      ctx.lineTo(x + w, y + h - rr);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+      ctx.lineTo(x + rr, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+      ctx.lineTo(x, y + rr);
+      ctx.quadraticCurveTo(x, y, x + rr, y);
+      ctx.closePath();
+    }
+
+    // --- Core Canvas Renderer ---
+    function renderFramedCanvas(canvas, img, design, exif, targetMaxDim) {
+      if (!canvas || !img || !img.naturalWidth || !exif) return;
+
+      const srcW = img.naturalWidth;
+      const srcH = img.naturalHeight;
+
+      let photoW = srcW;
+      let photoH = srcH;
+      if (targetMaxDim && Math.max(srcW, srcH) > targetMaxDim) {
+        const s = targetMaxDim / Math.max(srcW, srcH);
+        photoW = Math.round(srcW * s);
+        photoH = Math.round(srcH * s);
+      }
+
+      const isPortrait = photoH > photoW;
+      const ref = isPortrait ? Math.min(photoW * 1.15, Math.sqrt(photoW * photoH)) : photoW;
+
+      const outerPad = Math.round((design.outerPad / 1000) * ref);
+      const radius = Math.round((design.radius / 1000) * ref);
+      const footerH = Math.round(0.133 * ref * (design.footerScale / 100));
+      const fontMult = design.fontScale / 100;
+
+      const isGlass = design.template === "glass";
+      const isCenter = design.template === "center";
+      const isAccent = design.template === "accent";
+
+      const topPad = outerPad;
+      const sidePad = outerPad;
+      const bottomExtra = isGlass ? Math.round(outerPad * 0.45) : 0;
+
+      const canvasW = photoW + sidePad * 2;
+      const canvasH = topPad + photoH + footerH + bottomExtra;
+
+      canvas.width = Math.max(1, canvasW);
+      canvas.height = Math.max(1, canvasH);
+
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, canvasW, canvasH);
+
+      // 1. Background fill
+      if (isGlass) {
+        ctx.save();
+        const coverScale = Math.max(canvasW / srcW, canvasH / srcH) * 1.18;
+        const bw = srcW * coverScale;
+        const bh = srcH * coverScale;
+        const bx = (canvasW - bw) / 2;
+        const by = (canvasH - bh) / 2;
+        ctx.filter = `blur(${Math.max(16, Math.round(ref * 0.045))}px) saturate(1.25)`;
+        ctx.drawImage(img, bx, by, bw, bh);
+        ctx.restore();
+
+        ctx.fillStyle = "rgba(10, 12, 16, 0.42)";
+        ctx.fillRect(0, 0, canvasW, canvasH);
+      } else {
+        ctx.fillStyle = design.bgColor;
+        ctx.fillRect(0, 0, canvasW, canvasH);
+      }
+
+      // 2. Draw photo
+      const imgX = sidePad;
+      const imgY = topPad;
+
+      if (design.shadow && (sidePad > 0 || topPad > 0)) {
+        ctx.save();
+        ctx.shadowColor = isGlass ? "rgba(0,0,0,0.48)" : "rgba(0,0,0,0.18)";
+        ctx.shadowBlur = Math.round(ref * 0.036);
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = Math.round(ref * 0.012);
+        traceRoundRect(ctx, imgX, imgY, photoW, photoH, radius);
+        ctx.fillStyle = "#000000";
+        ctx.fill();
+        ctx.restore();
+      }
+
+      ctx.save();
+      traceRoundRect(ctx, imgX, imgY, photoW, photoH, radius);
+      ctx.clip();
+      ctx.drawImage(img, imgX, imgY, photoW, photoH);
+      ctx.restore();
+
+      if (!isGlass && outerPad > 0 && radius === 0) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(0,0,0,0.05)";
+        ctx.lineWidth = Math.max(1, ref * 0.001);
+        ctx.strokeRect(imgX, imgY, photoW, photoH);
+        ctx.restore();
+      }
+
+      // 3. Prepare text strings
+      const fontFamily = (FONT_OPTIONS.find((f) => f.id === design.fontId) || FONT_OPTIONS[0]).family;
+      const paramsList = [];
+      if (design.showParams) {
+        if ((exif.focalLength || "").trim()) paramsList.push(exif.focalLength.trim());
+        if ((exif.aperture || "").trim()) paramsList.push(exif.aperture.trim());
+        if ((exif.shutter || "").trim()) paramsList.push(exif.shutter.trim());
+        if ((exif.iso || "").trim()) paramsList.push(exif.iso.trim());
+      }
+      const paramsText = paramsList.join("  ");
+
+      // Date -> Time order
+      const dateParts = [];
+      if (design.showDate) {
+        if ((exif.date || "").trim()) dateParts.push(exif.date.trim());
+        if ((exif.time || "").trim()) dateParts.push(exif.time.trim());
+      }
+      const dateText = dateParts.join("  ");
+
+      const leftTop = design.showCamera ? (exif.camera || "").trim() : "";
+      const leftBottom = design.showLens ? (exif.lens || "").trim() : "";
+
+      const footerY = topPad + photoH;
+      const contentPadX = sidePad > 0 ? sidePad : Math.round(0.034 * ref);
+      const textAreaLeft = contentPadX;
+      const textAreaRight = canvasW - contentPadX;
+      const textAreaW = Math.max(10, textAreaRight - textAreaLeft);
+
+      const mainSizeBase = Math.round(0.029 * ref * fontMult);
+      const subSizeBase = Math.round(0.020 * ref * fontMult);
+      const textColor = isGlass ? "#ffffff" : design.textColor;
+      const subColor = isGlass ? "rgba(255,255,255,0.75)" : design.subColor;
+      const accentColor = design.autoAccent ? detectBrandColor(exif.camera) : design.accentColor;
+
+      // 4. Layout & draw text
+      if (isCenter) {
+        const cx = canvasW / 2;
+        const line1 = leftTop;
+        const subItems = [];
+        if (leftBottom) subItems.push(leftBottom);
+        if (paramsText) subItems.push(paramsText);
+        if (dateText) subItems.push(dateText);
+        const line2 = subItems.join("  |  ");
+
+        let mainSize = mainSizeBase;
+        let subSize = subSizeBase;
+
+        if (line1) {
+          ctx.font = `700 ${mainSize}px ${fontFamily}`;
+          const mw = ctx.measureText(line1).width;
+          if (mw > textAreaW) mainSize *= textAreaW / mw;
+        }
+        if (line2) {
+          ctx.font = `500 ${subSize}px ${fontFamily}`;
+          const mw = ctx.measureText(line2).width;
+          if (mw > textAreaW) subSize *= textAreaW / mw;
+        }
+
+        const hasBoth = Boolean(line1 && line2);
+        const gap = Math.round(0.015 * ref * fontMult);
+        const midY = footerY + footerH / 2;
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+
+        if (hasBoth) {
+          ctx.fillStyle = textColor;
+          ctx.font = `700 ${mainSize}px ${fontFamily}`;
+          ctx.fillText(line1, cx, midY - subSize * 0.55 - gap * 0.45);
+
+          ctx.fillStyle = subColor;
+          ctx.font = `500 ${subSize}px ${fontFamily}`;
+          ctx.fillText(line2, cx, midY + mainSize * 0.52 + gap * 0.35);
+        } else if (line1) {
+          ctx.fillStyle = textColor;
+          ctx.font = `700 ${mainSize}px ${fontFamily}`;
+          ctx.fillText(line1, cx, midY);
+        } else if (line2) {
+          ctx.fillStyle = subColor;
+          ctx.font = `500 ${subSize}px ${fontFamily}`;
+          ctx.fillText(line2, cx, midY);
+        }
+      } else {
+        let accentOffset = 0;
+        const barW = Math.max(3, Math.round(0.0042 * ref));
+        if (isAccent) {
+          accentOffset = Math.round(barW + 0.014 * ref);
+        }
+
+        const availableW = Math.max(10, textAreaW - accentOffset);
+        const colGap = Math.round(0.025 * ref);
+
+        let fit = 1;
+        ctx.font = `700 ${mainSizeBase}px ${fontFamily}`;
+        const topSum = (leftTop ? ctx.measureText(leftTop).width : 0) + (paramsText ? ctx.measureText(paramsText).width : 0);
+        if (topSum > availableW - colGap && topSum > 0) {
+          fit = Math.min(fit, (availableW - colGap) / topSum);
+        }
+
+        ctx.font = `500 ${subSizeBase}px ${fontFamily}`;
+        const botSum = (leftBottom ? ctx.measureText(leftBottom).width : 0) + (dateText ? ctx.measureText(dateText).width : 0);
+        if (botSum > availableW - colGap && botSum > 0) {
+          fit = Math.min(fit, (availableW - colGap) / botSum);
+        }
+
+        const mainSize = Math.max(8, mainSizeBase * fit);
+        const subSize = Math.max(7, subSizeBase * fit);
+        const hasTop = Boolean(leftTop || paramsText);
+        const hasBot = Boolean(leftBottom || dateText);
+        const midY = footerY + footerH / 2;
+        const rowGap = Math.round(0.018 * ref * fontMult * fit);
+
+        let topY = midY;
+        let botY = midY;
+        if (hasTop && hasBot) {
+          topY = midY - subSize * 0.56 - rowGap * 0.42;
+          botY = midY + mainSize * 0.54 + rowGap * 0.34;
+        }
+
+        if (isAccent && (hasTop || hasBot)) {
+          const barTop = hasTop && hasBot ? topY - mainSize * 0.45 : midY - mainSize * 0.55;
+          const barBot = hasTop && hasBot ? botY + subSize * 0.42 : midY + mainSize * 0.55;
+          ctx.save();
+          ctx.fillStyle = accentColor;
+          traceRoundRect(ctx, textAreaLeft, barTop, barW, Math.max(8, barBot - barTop), barW / 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        ctx.textBaseline = "middle";
+
+        ctx.textAlign = "left";
+        const leftX = textAreaLeft + accentOffset;
+        if (leftTop) {
+          ctx.fillStyle = textColor;
+          ctx.font = `700 ${mainSize}px ${fontFamily}`;
+          ctx.fillText(leftTop, leftX, topY);
+        }
+        if (leftBottom) {
+          ctx.fillStyle = subColor;
+          ctx.font = `500 ${subSize}px ${fontFamily}`;
+          ctx.fillText(leftBottom, leftX, botY);
+        }
+
+        ctx.textAlign = "right";
+        const rightX = textAreaRight;
+        if (paramsText) {
+          ctx.fillStyle = textColor;
+          ctx.font = `700 ${mainSize}px ${fontFamily}`;
+          ctx.fillText(paramsText, rightX, topY);
+        }
+        if (dateText) {
+          ctx.fillStyle = subColor;
+          ctx.font = `500 ${subSize}px ${fontFamily}`;
+          ctx.fillText(dateText, rightX, botY);
+        }
+
+        if (design.showDivider && outerPad === 0) {
+          ctx.save();
+          ctx.strokeStyle = design.template === "dark" ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.08)";
+          ctx.lineWidth = Math.max(1, ref * 0.0012);
+          ctx.beginPath();
+          ctx.moveTo(0, footerY);
+          ctx.lineTo(canvasW, footerY);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // --- Inline Icons ---
+    function ShareIcon({ className = "h-3.5 w-3.5" }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7" />
+          <polyline points="16 6 12 2 8 6" />
+          <line x1="12" y1="2" x2="12" y2="15" />
+        </svg>
+      );
+    }
+
+    function DownloadIcon({ className = "h-3.5 w-3.5" }) {
+      return (
+        <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+      );
+    }
+
+    // --- UI Helper Components ---
+    function ToggleRow({ label, checked, onChange }) {
+      return (
+        <label className="flex items-center justify-between py-1.5 cursor-pointer select-none">
+          <span className="text-xs text-slate-300">{label}</span>
+          <button
+            type="button"
+            onClick={() => onChange(!checked)}
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+              checked ? "bg-blue-500" : "bg-slate-700"
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                checked ? "translate-x-4" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </label>
+      );
+    }
+
+    function SliderRow({ label, value, min, max, unit = "", onChange }) {
+      return (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300">{label}</span>
+            <span className="font-mono text-slate-400">{value}{unit}</span>
+          </div>
+          <input
+            type="range"
+            min={min}
+            max={max}
+            value={value}
+            onChange={(e) => onChange(Number(e.target.value))}
+            className="w-full"
+          />
+        </div>
+      );
+    }
+
+    function TextField({ label, value, onChange, placeholder }) {
+      return (
+        <div className="space-y-1">
+          <label className="block text-[11px] font-medium text-slate-400">{label}</label>
+          <input
+            type="text"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={placeholder}
+            className="w-full rounded-lg border border-slate-700/80 bg-slate-900/80 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/40"
+          />
+        </div>
+      );
+    }
+
+    // --- Main App ---
+    function App() {
+      const [activeTab, setActiveTab] = useState("design");
+      const [isDragging, setIsDragging] = useState(false);
+      const [fontsReady, setFontsReady] = useState(false);
+      const [toast, setToast] = useState("");
+
+      // Sample fallback state
+      const [sampleSrc, setSampleSrc] = useState(null);
+      const [sampleImgObj, setSampleImgObj] = useState(null);
+      const [sampleExif, setSampleExif] = useState(SAMPLE_EXIF);
+
+      // Multi-image queue state
+      const [items, setItems] = useState([]);
+      const [selectedId, setSelectedId] = useState(null);
+      const [previewImgObj, setPreviewImgObj] = useState(null);
+
+      // Global formatting rules
+      const [focalMode, setFocalMode] = useState("35mm");
+      const [useAlphaName, setUseAlphaName] = useState(true);
+
+      // Shared design settings
+      const [design, setDesign] = useState({
+        template: "classic",
+        showCamera: true,
+        showLens: true,
+        showParams: true,
+        showDate: true,
+        showDivider: false,
+        bgColor: "#ffffff",
+        textColor: "#0a0a0a",
+        subColor: "#969696",
+        accentColor: "#d6001c",
+        autoAccent: true,
+        fontId: "sans",
+        outerPad: 0,
+        radius: 0,
+        footerScale: 100,
+        fontScale: 100,
+        shadow: false,
+      });
+
+      // Export settings
+      const [exportFormat, setExportFormat] = useState("image/jpeg");
+      const [exportQuality, setExportQuality] = useState(95);
+      const [exportMaxDim, setExportMaxDim] = useState(0);
+      const [batchProgress, setBatchProgress] = useState(null);
+
+      const canvasRef = useRef(null);
+      const fileInputRef = useRef(null);
+      const idCounterRef = useRef(1);
+      const itemsRef = useRef([]);
+
+      useEffect(() => {
+        itemsRef.current = items;
+      }, [items]);
+
+      useEffect(() => {
+        return () => {
+          itemsRef.current.forEach((it) => {
+            if (it.src && it.src.startsWith("blob:")) URL.revokeObjectURL(it.src);
+          });
+        };
+      }, []);
+
+      const selectedItem = useMemo(
+        () => items.find((it) => it.id === selectedId) || null,
+        [items, selectedId]
+      );
+
+      const activeExif = selectedItem ? selectedItem.exif : sampleExif;
+      const activeImgObj = selectedItem ? previewImgObj : sampleImgObj;
+      const activeStatus = selectedItem
+        ? selectedItem.exifStatus
+        : "サンプル表示中（複数画像をドロップすると一括読込します）";
+
+      const updateDesign = useCallback((key, val) => {
+        setDesign((prev) => ({ ...prev, [key]: val }));
+      }, []);
+
+      const showToast = useCallback((msg) => {
+        setToast(msg);
+        window.clearTimeout(window.__toastTimer);
+        window.__toastTimer = window.setTimeout(() => setToast(""), 2800);
+      }, []);
+
+      useEffect(() => {
+        setSampleSrc(createSampleImageDataUrl());
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(() => setFontsReady(true));
+        } else {
+          setFontsReady(true);
+        }
+      }, []);
+
+      useEffect(() => {
+        if (!sampleSrc) return;
+        loadImageElement(sampleSrc).then(setSampleImgObj).catch(() => {});
+      }, [sampleSrc]);
+
+      useEffect(() => {
+        let cancelled = false;
+        if (!selectedItem) {
+          setPreviewImgObj(null);
+          return;
+        }
+        loadImageElement(selectedItem.src)
+          .then((img) => {
+            if (!cancelled) {
+              setPreviewImgObj(img);
+              if (!selectedItem.width || !selectedItem.height) {
+                setItems((prev) =>
+                  prev.map((it) =>
+                    it.id === selectedItem.id
+                      ? { ...it, width: img.naturalWidth, height: img.naturalHeight }
+                      : it
+                  )
+                );
+              }
+            }
+          })
+          .catch(() => {});
+        return () => { cancelled = true; };
+      }, [selectedItem?.id, selectedItem?.src]);
+
+      useEffect(() => {
+        if (!canvasRef.current || !activeImgObj) return;
+        renderFramedCanvas(canvasRef.current, activeImgObj, design, activeExif, 1600);
+      }, [activeImgObj, design, activeExif, fontsReady]);
+
+      useEffect(() => {
+        const onKeyDown = (e) => {
+          if (items.length < 2) return;
+          const tag = (e.target?.tagName || "").toLowerCase();
+          if (tag === "input" || tag === "textarea" || tag === "select") return;
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            const idx = items.findIndex((it) => it.id === selectedId);
+            if (idx === -1) return;
+            e.preventDefault();
+            const nextIdx = e.key === "ArrowRight"
+              ? (idx + 1) % items.length
+              : (idx - 1 + items.length) % items.length;
+            setSelectedId(items[nextIdx].id);
+          }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+      }, [items, selectedId]);
+
+      const applyTemplate = (tpl) => {
+        setDesign((prev) => ({
+          ...prev,
+          template: tpl.id,
+          bgColor: tpl.bg,
+          textColor: tpl.text,
+          subColor: tpl.sub,
+          outerPad: tpl.outerPad,
+          radius: tpl.radius,
+          shadow: tpl.shadow,
+        }));
+      };
+
+      const updateActiveExifField = (key, value) => {
+        if (!selectedItem) {
+          setSampleExif((prev) => ({ ...prev, [key]: value }));
+          return;
+        }
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === selectedItem.id
+              ? { ...it, exif: { ...it.exif, [key]: value } }
+              : it
+          )
+        );
+      };
+
+      const handleFocalModeChange = (mode) => {
+        setFocalMode(mode);
+        setItems((prev) =>
+          prev.map((it) => {
+            if (!it.rawMeta) return it;
+            const fl = pickFocalLength(it.rawMeta.focal35, it.rawMeta.focalActual, mode);
+            if (!fl) return it;
+            return { ...it, exif: { ...it.exif, focalLength: fl } };
+          })
+        );
+      };
+
+      const handleAlphaToggle = (checked) => {
+        setUseAlphaName(checked);
+        setItems((prev) =>
+          prev.map((it) => {
+            if (!it.rawMeta) return it;
+            const cam = buildCameraName(it.rawMeta.make, it.rawMeta.model, checked);
+            if (!cam) return it;
+            return { ...it, exif: { ...it.exif, camera: cam } };
+          })
+        );
+      };
+
+      const extractExifData = async (file, currentFocalMode, currentUseAlpha) => {
+        const emptyExif = {
+          camera: "", lens: "", focalLength: "", aperture: "",
+          shutter: "", iso: "", date: "", time: "",
+        };
+        if (!window.exifr) {
+          return {
+            exif: emptyExif,
+            rawMeta: null,
+            hasExif: false,
+            exifStatus: "画像を読み込みました（手動で情報を入力できます）",
+          };
+        }
+        try {
+          const exif = await window.exifr.parse(file, {
+            tiff: true,
+            exif: true,
+            gps: false,
+          });
+          if (!exif) {
+            return {
+              exif: emptyExif,
+              rawMeta: null,
+              hasExif: false,
+              exifStatus: "EXIF情報が見つかりませんでした（手動入力できます）",
+            };
+          }
+
+          const make = (exif.Make || "").trim();
+          const model = (exif.Model || "").trim();
+          const camera = buildCameraName(make, model, currentUseAlpha);
+          const lens = (exif.LensModel || "").trim();
+
+          const raw35 = Number(exif.FocalLengthIn35mmFormat ?? exif.FocalLengthIn35mmFilm);
+          const rawActual = Number(exif.FocalLength);
+          const focal35 = Number.isFinite(raw35) && raw35 > 0 ? `${Math.round(raw35)}mm` : "";
+          const focalActual = Number.isFinite(rawActual) && rawActual > 0 ? `${Math.round(rawActual)}mm` : "";
+          const focalLength = pickFocalLength(focal35, focalActual, currentFocalMode);
+
+          const aperture = exif.FNumber
+            ? `f/${Number(exif.FNumber).toFixed(Number(exif.FNumber) % 1 === 0 ? 0 : 1)}`
+            : "";
+          const shutter = formatShutterSpeed(exif.ExposureTime);
+          const iso = exif.ISO ? `ISO${exif.ISO}` : "";
+          const { date, time } = formatExifDateTime(
+            exif.DateTimeOriginal || exif.CreateDate || exif.ModifyDate
+          );
+
+          const hasAny = Boolean(camera || lens || focalLength || aperture || shutter || iso || date || time);
+          if (!hasAny) {
+            return {
+              exif: emptyExif,
+              rawMeta: null,
+              hasExif: false,
+              exifStatus: "画像にEXIF情報がありませんでした（手動入力できます）",
+            };
+          }
+
+          const focalNote = focal35
+            ? `35mm換算: ${focal35}${focalActual && focalActual !== focal35 ? `（実: ${focalActual}）` : ""}`
+            : focalActual
+              ? `実焦点距離: ${focalActual}（換算タグなし）`
+              : "";
+
+          return {
+            exif: { camera, lens, focalLength, aperture, shutter, iso, date, time },
+            rawMeta: { make, model, focal35, focalActual },
+            hasExif: true,
+            exifStatus: `EXIF読込完了: ${camera || "不明なカメラ"}${focalNote ? ` / ${focalNote}` : ""}`,
+          };
+        } catch (err) {
+          console.warn("EXIF parse error:", err);
+          return {
+            exif: emptyExif,
+            rawMeta: null,
+            hasExif: false,
+            exifStatus: "EXIF読込をスキップしました（手動入力できます）",
+          };
+        }
+      };
+
+      const handleFiles = async (fileList) => {
+        const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith("image/"));
+        if (files.length === 0) {
+          showToast("画像ファイル（JPEG / PNG / WebP等）を選択してください");
+          return;
+        }
+
+        const newEntries = files.map((file) => {
+          const id = `img_${idCounterRef.current++}`;
+          const name = file.name.replace(/\.[^.]+$/, "") || "photo";
+          const src = URL.createObjectURL(file);
+          return {
+            id,
+            file,
+            name,
+            src,
+            width: 0,
+            height: 0,
+            exif: { camera: "", lens: "", focalLength: "", aperture: "", shutter: "", iso: "", date: "", time: "" },
+            rawMeta: null,
+            hasExif: false,
+            exifStatus: "EXIF解析中...",
+          };
+        });
+
+        setItems((prev) => [...prev, ...newEntries]);
+        setSelectedId((prevSel) => prevSel || newEntries[0].id);
+
+        if (files.length === 1) {
+          showToast("1枚の画像を追加しました");
+        } else {
+          showToast(`${files.length}枚の画像を追加しました（EXIF解析中）`);
+        }
+
+        for (let i = 0; i < newEntries.length; i++) {
+          const entry = newEntries[i];
+          const parsed = await extractExifData(entry.file, focalMode, useAlphaName);
+          setItems((prev) =>
+            prev.map((it) =>
+              it.id === entry.id
+                ? {
+                    ...it,
+                    exif: parsed.exif,
+                    rawMeta: parsed.rawMeta,
+                    hasExif: parsed.hasExif,
+                    exifStatus: parsed.exifStatus,
+                  }
+                : it
+            )
+          );
+        }
+
+        if (files.length > 1) {
+          showToast(`${files.length}枚のEXIF読み込みが完了しました`);
+        }
+      };
+
+      const removeItem = (id) => {
+        setItems((prev) => {
+          const idx = prev.findIndex((it) => it.id === id);
+          if (idx === -1) return prev;
+          const target = prev[idx];
+          if (target.src && target.src.startsWith("blob:")) URL.revokeObjectURL(target.src);
+          const next = prev.filter((it) => it.id !== id);
+          if (selectedId === id) {
+            if (next.length === 0) {
+              setSelectedId(null);
+            } else {
+              setSelectedId(next[Math.min(idx, next.length - 1)].id);
+            }
+          }
+          return next;
+        });
+      };
+
+      const clearAllItems = () => {
+        items.forEach((it) => {
+          if (it.src && it.src.startsWith("blob:")) URL.revokeObjectURL(it.src);
+        });
+        setItems([]);
+        setSelectedId(null);
+        showToast("画像をすべてクリアしました");
+      };
+
+      const onDrop = (e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (e.dataTransfer?.files?.length) {
+          handleFiles(e.dataTransfer.files);
+        }
+      };
+
+      // Shared helper to avoid duplicate export filenames
+      const createUniqueNameMaker = (ext) => {
+        const usedNames = new Map();
+        return (base) => {
+          const candidate = `${base}_framed.${ext}`;
+          if (!usedNames.has(candidate)) {
+            usedNames.set(candidate, 1);
+            return candidate;
+          }
+          const n = usedNames.get(candidate) + 1;
+          usedNames.set(candidate, n);
+          return `${base}_framed_${n}.${ext}`;
+        };
+      };
+
+      // Export single image download
+      const handleDownloadCurrent = async () => {
+        if (!activeImgObj || batchProgress) return;
+        const off = document.createElement("canvas");
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null);
+
+        const ext = getExtFromMime(exportFormat);
+        const quality = exportFormat === "image/png" ? undefined : exportQuality / 100;
+        const blob = await canvasToBlobAsync(off, exportFormat, quality);
+        if (!blob) return;
+
+        const baseName = selectedItem ? selectedItem.name : "exif-frame-sample";
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${baseName}_framed.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`保存しました（${off.width}×${off.height}px）`);
+      };
+
+      // Share single image via Web Share API
+      const handleShareCurrent = async () => {
+        if (!activeImgObj || batchProgress) return;
+        const off = document.createElement("canvas");
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null);
+
+        const ext = getExtFromMime(exportFormat);
+        const quality = exportFormat === "image/png" ? undefined : exportQuality / 100;
+        const baseName = selectedItem ? selectedItem.name : "exif-frame-sample";
+        const blob = await canvasToBlobAsync(off, exportFormat, quality);
+        if (!blob) return;
+
+        const file = new File([blob], `${baseName}_framed.${ext}`, { type: exportFormat });
+
+        if (canShareFileList([file])) {
+          try {
+            await navigator.share({ files: [file] });
+            showToast("共有しました");
+          } catch (err) {
+            if (err?.name === "AbortError") return;
+            console.warn("Share error:", err);
+            showToast("共有シートを開けませんでした");
+          }
+          return;
+        }
+
+        // Fallback for browsers without Web Share file support (e.g., desktop Chrome/Firefox)
+        try {
+          const pngBlob = exportFormat === "image/png"
+            ? blob
+            : await canvasToBlobAsync(off, "image/png");
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+          showToast("共有非対応ブラウザのため、画像をクリップボードにコピーしました");
+        } catch {
+          showToast("このブラウザは共有機能に非対応です（保存ボタンをご利用ください）");
+        }
+      };
+
+      // Share ALL queued images via Web Share API
+      const handleShareAll = async () => {
+        if (items.length === 0 || batchProgress) return;
+
+        const ext = getExtFromMime(exportFormat);
+        const quality = exportFormat === "image/png" ? undefined : exportQuality / 100;
+        const maxDim = exportMaxDim > 0 ? exportMaxDim : null;
+        const off = document.createElement("canvas");
+        const getUniqueName = createUniqueNameMaker(ext);
+
+        try {
+          const files = [];
+          for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            setBatchProgress({ done: i, total: items.length, label: `共有用に生成中: ${item.name}` });
+            await new Promise((r) => setTimeout(r, 0));
+
+            const img = await loadImageElement(item.src);
+            renderFramedCanvas(off, img, design, item.exif, maxDim);
+            const blob = await canvasToBlobAsync(off, exportFormat, quality);
+            if (blob) {
+              files.push(new File([blob], getUniqueName(item.name), { type: exportFormat }));
+            }
+          }
+
+          setBatchProgress(null);
+
+          if (!canShareFileList(files)) {
+            showToast("この環境では複数画像の共有に非対応です（ZIP保存をご利用ください）");
+            return;
+          }
+
+          await navigator.share({ files });
+          showToast(`全${files.length}枚を共有しました`);
+        } catch (err) {
+          setBatchProgress(null);
+          if (err?.name === "AbortError") return;
+          if (err?.name === "NotAllowedError") {
+            showToast("共有シートを開けませんでした。枚数を減らすかZIP保存をお試しください");
+            return;
+          }
+          console.error("Batch share error:", err);
+          showToast("一括共有中にエラーが発生しました");
+        }
+      };
+
+      // Export ALL queued images as ZIP
+      const handleDownloadAllZip = async () => {
+        if (items.length === 0 || batchProgress) return;
+
+        const ext = getExtFromMime(exportFormat);
+        const quality = exportFormat === "image/png" ? undefined : exportQuality / 100;
+        const maxDim = exportMaxDim > 0 ? exportMaxDim : null;
+        const off = document.createElement("canvas");
+        const getUniqueName = createUniqueNameMaker(ext);
+
+        try {
+          if (window.JSZip) {
+            const zip = new window.JSZip();
+            for (let i = 0; i < items.length; i++) {
+              const item = items[i];
+              setBatchProgress({ done: i, total: items.length, label: `書き出し中: ${item.name}` });
+              await new Promise((r) => setTimeout(r, 0));
+
+              const img = await loadImageElement(item.src);
+              renderFramedCanvas(off, img, design, item.exif, maxDim);
+              const blob = await canvasToBlobAsync(off, exportFormat, quality);
+              if (blob) {
+                zip.file(getUniqueName(item.name), blob);
+              }
+            }
+
+            setBatchProgress({ done: items.length, total: items.length, label: "ZIPファイルを圧縮中..." });
+            const zipBlob = await zip.generateAsync({ type: "blob" });
+            const url = URL.createObjectURL(zipBlob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `exif_framed_${getStampForFilename()}.zip`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+            showToast(`全${items.length}枚をZIPで保存しました`);
+          } else {
+            for (let i = 0; i < items.length; i++) {
+              const item = items[i];
+              setBatchProgress({ done: i, total: items.length, label: `保存中: ${item.name}` });
+              const img = await loadImageElement(item.src);
+              renderFramedCanvas(off, img, design, item.exif, maxDim);
+              const blob = await canvasToBlobAsync(off, exportFormat, quality);
+              if (blob) {
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = getUniqueName(item.name);
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1500);
+                await new Promise((r) => setTimeout(r, 200));
+              }
+            }
+            showToast(`全${items.length}枚を順次保存しました`);
+          }
+        } catch (err) {
+          console.error("Batch export error:", err);
+          showToast("一括書き出し中にエラーが発生しました");
+        } finally {
+          setBatchProgress(null);
+        }
+      };
+
+      const handleCopyClipboard = async () => {
+        if (!activeImgObj) return;
+        const off = document.createElement("canvas");
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null);
+        try {
+          const blob = await canvasToBlobAsync(off, "image/png");
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          showToast("クリップボードにコピーしました");
+        } catch (err) {
+          showToast("このブラウザ環境ではコピーに対応していません");
+        }
+      };
+
+      const currentIndex = selectedItem ? items.findIndex((it) => it.id === selectedItem.id) : -1;
+
+      return (
+        <div
+          className="flex flex-col lg:flex-row h-screen w-screen overflow-hidden bg-[#0e1014] text-slate-100"
+          onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setIsDragging(false); }}
+          onDrop={onDrop}
+        >
+          {/* Full-screen Drag Overlay */}
+          {isDragging && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm pointer-events-none">
+              <div className="rounded-2xl border-2 border-dashed border-blue-400 bg-slate-900/90 px-10 py-8 text-center shadow-2xl">
+                <p className="text-lg font-bold text-white">ここに画像をドロップ（複数枚OK）</p>
+                <p className="mt-1 text-xs text-slate-300">各画像のEXIF情報を自動で読み込んで一括処理します</p>
+              </div>
+            </div>
+          )}
+
+          {/* Batch Progress Modal */}
+          {batchProgress && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm">
+              <div className="w-[340px] rounded-2xl border border-slate-700 bg-[#151821] p-6 shadow-2xl space-y-3">
+                <div className="flex items-center justify-between text-xs font-semibold text-white">
+                  <span>処理中</span>
+                  <span className="font-mono text-blue-400">
+                    {batchProgress.done} / {batchProgress.total}
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full bg-blue-500 transition-all duration-150"
+                    style={{ width: `${Math.round((batchProgress.done / Math.max(1, batchProgress.total)) * 100)}%` }}
+                  />
+                </div>
+                <p className="truncate text-[11px] text-slate-400">{batchProgress.label}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Toast */}
+          {toast && (
+            <div className="fixed bottom-5 right-5 z-50 max-w-[calc(100vw-40px)] rounded-lg border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-xs font-medium text-white shadow-xl">
+              {toast}
+            </div>
+          )}
+
+          {/* Left Sidebar */}
+          <aside className="flex w-full lg:w-[340px] shrink-0 flex-col border-b lg:border-b-0 lg:border-r border-slate-800/80 bg-[#13161c] max-h-[48vh] lg:max-h-screen">
+            {/* Header */}
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800/80">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 text-xs font-extrabold tracking-tight text-white shadow">
+                  EF
+                </div>
+                <div>
+                  <h1 className="text-sm font-bold leading-none tracking-tight text-white">EXIF Frame Studio</h1>
+                  <p className="mt-0.5 text-[10px] text-slate-400">撮影情報フレーム・一括/共有対応</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 transition-colors cursor-pointer"
+              >
+                {items.length > 0 ? "＋ 追加" : "画像を選択"}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) handleFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+
+            {/* Tabs */}
+            <div className="grid grid-cols-3 gap-1 p-2 border-b border-slate-800/80 bg-[#101218]">
+              {[
+                { id: "design", label: "デザイン" },
+                { id: "exif",   label: "撮影情報" },
+                { id: "export", label: "書き出し" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`rounded-md py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === tab.id
+                      ? "bg-slate-800 text-white shadow-sm"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Tab Content */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-5">
+              {/* DESIGN TAB */}
+              {activeTab === "design" && (
+                <>
+                  {items.length > 1 && (
+                    <div className="rounded-lg border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-[11px] text-blue-200">
+                      ここでのデザイン設定は全 <strong>{items.length}枚</strong> に共通適用されます
+                    </div>
+                  )}
+
+                  <section className="space-y-2.5">
+                    <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">テンプレート</h2>
+                    <div className="grid grid-cols-2 gap-2">
+                      {TEMPLATES.map((tpl) => {
+                        const active = design.template === tpl.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => applyTemplate(tpl)}
+                            className={`flex flex-col items-start rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
+                              active
+                                ? "border-blue-500 bg-blue-500/10 ring-1 ring-blue-500/30"
+                                : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
+                            }`}
+                          >
+                            <div className="flex w-full items-center justify-between">
+                              <span className="text-xs font-bold text-slate-100">{tpl.name}</span>
+                              <span
+                                className="h-3 w-3 rounded-full border border-slate-600"
+                                style={{ background: tpl.id === "glass" ? "linear-gradient(135deg,#64748b,#0f172a)" : tpl.bg }}
+                              />
+                            </div>
+                            <span className="mt-0.5 text-[10px] text-slate-400">{tpl.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  <section className="space-y-3">
+                    <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">フォント</h2>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {FONT_OPTIONS.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => updateDesign("fontId", f.id)}
+                          className={`rounded-lg border py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                            design.fontId === f.id
+                              ? "border-blue-500 bg-blue-500/15 text-blue-300"
+                              : "border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700"
+                          }`}
+                          style={{ fontFamily: f.family }}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="space-y-3">
+                    <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">レイアウト調整</h2>
+                    <SliderRow label="外側余白" value={design.outerPad} min={0} max={90} onChange={(v) => updateDesign("outerPad", v)} />
+                    <SliderRow label="写真の角丸" value={design.radius} min={0} max={40} onChange={(v) => updateDesign("radius", v)} />
+                    <SliderRow label="フッター高さ" value={design.footerScale} min={65} max={150} unit="%" onChange={(v) => updateDesign("footerScale", v)} />
+                    <SliderRow label="文字サイズ" value={design.fontScale} min={70} max={135} unit="%" onChange={(v) => updateDesign("fontScale", v)} />
+                  </section>
+
+                  {design.template !== "glass" && (
+                    <section className="space-y-2.5">
+                      <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">カラー</h2>
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          { label: "背景", key: "bgColor" },
+                          { label: "主文字", key: "textColor" },
+                          { label: "補助文字", key: "subColor" },
+                        ].map((c) => (
+                          <label key={c.key} className="flex flex-col items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/60 p-2 cursor-pointer">
+                            <input
+                              type="color"
+                              value={design[c.key]}
+                              onChange={(e) => updateDesign(c.key, e.target.value)}
+                              className="h-6 w-full cursor-pointer rounded border-0 bg-transparent p-0"
+                            />
+                            <span className="text-[10px] text-slate-400">{c.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      {design.template === "accent" && (
+                        <div className="space-y-1.5 rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2">
+                          <ToggleRow
+                            label="メーカーカラーを自動判定"
+                            checked={design.autoAccent}
+                            onChange={(v) => updateDesign("autoAccent", v)}
+                          />
+                          {!design.autoAccent && (
+                            <label className="flex items-center justify-between pt-1 cursor-pointer">
+                              <span className="text-xs text-slate-300">アクセント縦ライン色</span>
+                              <input
+                                type="color"
+                                value={design.accentColor}
+                                onChange={(e) => updateDesign("accentColor", e.target.value)}
+                                className="h-6 w-10 cursor-pointer rounded border-0 bg-transparent p-0"
+                              />
+                            </label>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  <section className="space-y-1 border-t border-slate-800/80 pt-3">
+                    <ToggleRow label="写真のシャドウ（余白あり時）" checked={design.shadow} onChange={(v) => updateDesign("shadow", v)} />
+                    <ToggleRow label="境界ライン（余白0時）" checked={design.showDivider} onChange={(v) => updateDesign("showDivider", v)} />
+                  </section>
+                </>
+              )}
+
+              {/* EXIF DATA TAB */}
+              {activeTab === "exif" && (
+                <>
+                  <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-[11px] leading-relaxed text-slate-300">
+                    {activeStatus}
+                  </div>
+
+                  <section className="space-y-2.5 rounded-xl border border-slate-800/90 bg-slate-900/50 p-3">
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] font-medium text-slate-400">焦点距離の表示基準（全画像に適用）</span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {[
+                          { id: "35mm",   label: "35mm換算" },
+                          { id: "actual", label: "実焦点距離" },
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => handleFocalModeChange(m.id)}
+                            className={`rounded-md border py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                              focalMode === m.id
+                                ? "border-blue-500 bg-blue-500/15 text-blue-300"
+                                : "border-slate-700/80 bg-slate-900 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <ToggleRow
+                      label="Sony αシリーズを「α」表記に変換"
+                      checked={useAlphaName}
+                      onChange={handleAlphaToggle}
+                    />
+                  </section>
+
+                  <section className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        {selectedItem ? `選択中の画像 (${currentIndex + 1}/${items.length})` : "サンプル情報"}
+                      </h2>
+                      {selectedItem && (
+                        <span className="max-w-[140px] truncate text-[10px] font-mono text-slate-500">
+                          {selectedItem.name}
+                        </span>
+                      )}
+                    </div>
+                    <TextField label="カメラ機種名" value={activeExif.camera} onChange={(v) => updateActiveExifField("camera", v)} placeholder="例: SONY α7C II" />
+                    <TextField label="レンズ名" value={activeExif.lens} onChange={(v) => updateActiveExifField("lens", v)} placeholder="例: TAMRON 35-100mm F2.8 A078 E" />
+                  </section>
+
+                  <section className="grid grid-cols-2 gap-2.5">
+                    <TextField label="焦点距離" value={activeExif.focalLength} onChange={(v) => updateActiveExifField("focalLength", v)} placeholder="26mm" />
+                    <TextField label="F値" value={activeExif.aperture} onChange={(v) => updateActiveExifField("aperture", v)} placeholder="f/2.8" />
+                    <TextField label="シャッター速度" value={activeExif.shutter} onChange={(v) => updateActiveExifField("shutter", v)} placeholder="1/15s" />
+                    <TextField label="ISO感度" value={activeExif.iso} onChange={(v) => updateActiveExifField("iso", v)} placeholder="ISO400" />
+                  </section>
+
+                  <section className="grid grid-cols-2 gap-2.5">
+                    <TextField label="撮影日" value={activeExif.date} onChange={(v) => updateActiveExifField("date", v)} placeholder="2025.03.05" />
+                    <TextField label="撮影時刻" value={activeExif.time} onChange={(v) => updateActiveExifField("time", v)} placeholder="16:38:43" />
+                  </section>
+
+                  <section className="space-y-1 border-t border-slate-800/80 pt-3">
+                    <h2 className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">表示項目（全画像共通）</h2>
+                    <ToggleRow label="カメラ機種" checked={design.showCamera} onChange={(v) => updateDesign("showCamera", v)} />
+                    <ToggleRow label="レンズ名" checked={design.showLens} onChange={(v) => updateDesign("showLens", v)} />
+                    <ToggleRow label="撮影設定（mm / F / SS / ISO）" checked={design.showParams} onChange={(v) => updateDesign("showParams", v)} />
+                    <ToggleRow label="撮影日時" checked={design.showDate} onChange={(v) => updateDesign("showDate", v)} />
+                  </section>
+                </>
+              )}
+
+              {/* EXPORT TAB */}
+              {activeTab === "export" && (
+                <>
+                  <section className="space-y-2">
+                    <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">ファイル形式</h2>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[
+                        { id: "image/jpeg", label: "JPEG" },
+                        { id: "image/png",  label: "PNG" },
+                        { id: "image/webp", label: "WebP" },
+                      ].map((fmt) => (
+                        <button
+                          key={fmt.id}
+                          type="button"
+                          onClick={() => setExportFormat(fmt.id)}
+                          className={`rounded-lg border py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                            exportFormat === fmt.id
+                              ? "border-blue-500 bg-blue-500/15 text-blue-300"
+                              : "border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          {fmt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  {exportFormat !== "image/png" && (
+                    <SliderRow label="画質" value={exportQuality} min={60} max={100} unit="%" onChange={setExportQuality} />
+                  )}
+
+                  <section className="space-y-2">
+                    <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">出力解像度（元写真の長辺基準）</h2>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {[
+                        { val: 0,    label: "元サイズ維持" },
+                        { val: 2400, label: "長辺 2400px" },
+                        { val: 1600, label: "長辺 1600px" },
+                        { val: 1080, label: "SNS用 1080px" },
+                      ].map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => setExportMaxDim(opt.val)}
+                          className={`rounded-lg border py-2 text-xs font-medium transition-colors cursor-pointer ${
+                            exportMaxDim === opt.val
+                              ? "border-blue-500 bg-blue-500/15 text-blue-300"
+                              : "border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  {activeImgObj && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-[11px] text-slate-400 space-y-1">
+                      <div>
+                        表示中の元画像: <span className="font-mono text-slate-200">{activeImgObj.naturalWidth} × {activeImgObj.naturalHeight} px</span>
+                      </div>
+                      {items.length > 0 && (
+                        <div>
+                          キュー内の画像数: <span className="font-mono text-blue-300">{items.length}枚</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 pt-2">
+                    {items.length >= 2 ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={Boolean(batchProgress)}
+                          onClick={handleShareAll}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white shadow-lg shadow-emerald-950/40 hover:bg-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <ShareIcon className="h-4 w-4" />
+                          全 {items.length} 枚を共有
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(batchProgress)}
+                          onClick={handleDownloadAllZip}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-sm font-bold text-white shadow-lg shadow-blue-900/30 hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <DownloadIcon className="h-4 w-4" />
+                          全 {items.length} 枚をZIPで保存
+                        </button>
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={Boolean(batchProgress)}
+                            onClick={handleDownloadCurrent}
+                            className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            <DownloadIcon />
+                            1枚保存
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(batchProgress)}
+                            onClick={handleShareCurrent}
+                            className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            <ShareIcon />
+                            1枚共有
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={Boolean(batchProgress)}
+                          onClick={handleShareCurrent}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white shadow-lg shadow-emerald-950/40 hover:bg-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <ShareIcon className="h-4 w-4" />
+                          画像を共有
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(batchProgress)}
+                          onClick={handleDownloadCurrent}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-2.5 text-sm font-bold text-white shadow-lg shadow-blue-900/30 hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <DownloadIcon className="h-4 w-4" />
+                          画像をダウンロード
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCopyClipboard}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-800/50 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700/80 transition-colors cursor-pointer"
+                    >
+                      表示中の1枚をコピー
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Persistent Footer Export & Share Bar */}
+            {activeTab !== "export" && (
+              <div className="border-t border-slate-800/80 p-3 bg-[#101218]">
+                {items.length >= 2 ? (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(batchProgress)}
+                        onClick={handleDownloadAllZip}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        <DownloadIcon />
+                        全{items.length}枚 ZIP
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(batchProgress)}
+                        onClick={handleShareAll}
+                        className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        <ShareIcon />
+                        全{items.length}枚 共有
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(batchProgress)}
+                        onClick={handleDownloadCurrent}
+                        className="rounded-lg border border-slate-700/90 bg-slate-800/70 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        表示中の1枚保存
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(batchProgress)}
+                        onClick={handleShareCurrent}
+                        className="rounded-lg border border-slate-700/90 bg-slate-800/70 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        表示中の1枚共有
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(batchProgress)}
+                      onClick={handleDownloadCurrent}
+                      className="flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <DownloadIcon />
+                      画像を保存
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(batchProgress)}
+                      onClick={handleShareCurrent}
+                      className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <ShareIcon />
+                      共有
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </aside>
+
+          {/* Right Stage: Preview + Multi-image Filmstrip */}
+          <main className="canvas-stage flex flex-1 flex-col overflow-hidden">
+            <div className="flex flex-1 flex-col items-center justify-center overflow-auto p-4 lg:p-8 min-h-0">
+              <div className="flex max-h-full max-w-full items-center justify-center">
+                <canvas
+                  ref={canvasRef}
+                  className={`${
+                    items.length > 0 ? "max-h-[calc(100vh-190px)]" : "max-h-[calc(100vh-90px)]"
+                  } max-w-full h-auto w-auto shadow-[0_24px_80px_rgba(0,0,0,0.65)] rounded-[2px]`}
+                />
+              </div>
+              {items.length === 0 && (
+                <p className="mt-4 text-[11px] text-slate-500">
+                  複数の画像をドラッグ＆ドロップすると一括読み込み・ZIP保存・共有ができます（処理はブラウザ内で完結します）
+                </p>
+              )}
+            </div>
+
+            {/* Filmstrip Queue Bar */}
+            {items.length > 0 && (
+              <div className="shrink-0 border-t border-slate-800/80 bg-[#11141a]/95 px-4 py-2.5">
+                <div className="mb-2 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-semibold text-slate-300">
+                      読み込み済み: <span className="font-mono text-blue-400">{items.length}</span> 枚
+                    </span>
+                    {items.length >= 2 && (
+                      <span className="hidden sm:inline text-[10px] text-slate-500">
+                        （← / → キーで切替）
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="rounded-md border border-slate-700 bg-slate-800/70 px-2.5 py-1 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                    >
+                      ＋ 画像を追加
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearAllItems}
+                      className="rounded-md border border-slate-800 px-2 py-1 text-[10px] font-medium text-slate-400 hover:border-rose-500/40 hover:text-rose-300 cursor-pointer"
+                    >
+                      すべてクリア
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {items.map((item, idx) => {
+                    const isSelected = item.id === selectedId;
+                    return (
+                      <div
+                        key={item.id}
+                        onClick={() => setSelectedId(item.id)}
+                        className={`group relative h-14 w-14 sm:h-16 sm:w-20 shrink-0 overflow-hidden rounded-lg border-2 cursor-pointer transition-all ${
+                          isSelected
+                            ? "border-blue-500 ring-2 ring-blue-500/30 opacity-100"
+                            : "border-slate-800 opacity-65 hover:opacity-95 hover:border-slate-600"
+                        }`}
+                        title={`${idx + 1}. ${item.name}${item.exif.camera ? ` — ${item.exif.camera}` : ""}`}
+                      >
+                        <img
+                          src={item.src}
+                          alt={item.name}
+                          className="h-full w-full object-cover"
+                        />
+                        <span className="absolute left-1 top-1 rounded bg-black/65 px-1 text-[9px] font-mono text-white">
+                          {idx + 1}
+                        </span>
+                        <span
+                          className={`absolute bottom-1 left-1 h-2 w-2 rounded-full border border-black/50 ${
+                            item.hasExif ? "bg-emerald-400" : "bg-amber-400"
+                          }`}
+                          title={item.hasExif ? "EXIFあり" : "EXIFなし（手動編集可）"}
+                        />
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeItem(item.id);
+                          }}
+                          className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-[10px] leading-none text-white opacity-0 group-hover:opacity-100 hover:bg-rose-600 transition-opacity cursor-pointer"
+                          title="リストから削除"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </main>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
