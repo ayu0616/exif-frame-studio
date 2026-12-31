@@ -385,7 +385,7 @@
     }
 
     // --- Core Canvas Renderer ---
-    function renderFramedCanvas(canvas, img, design, exif, targetMaxDim, squareOutput = false) {
+    function renderFramedCanvas(canvas, img, design, exif, targetMaxDim, aspectRatio = null) {
       if (!canvas || !img || !img.naturalWidth || !exif) return;
 
       const srcW = img.naturalWidth;
@@ -417,10 +417,20 @@
 
       const canvasW = photoW + sidePad * 2;
       const canvasH = topPad + photoH + footerH + bottomExtra;
-      const outputW = squareOutput ? Math.max(canvasW, canvasH) : canvasW;
-      const outputH = squareOutput ? Math.max(canvasW, canvasH) : canvasH;
-      const offsetX = Math.round((outputW - canvasW) / 2);
-      const offsetY = Math.round((outputH - canvasH) / 2);
+      // Pad around the photo itself (left/right or top/bottom) so that,
+      // with the footer label attached below, the finished image matches
+      // the target aspect ratio. The photo is never cropped.
+      let extraPadX = 0;
+      let extraPadY = 0;
+      if (aspectRatio && aspectRatio > 0) {
+        if (canvasW / canvasH < aspectRatio) {
+          extraPadX = Math.round(canvasH * aspectRatio - canvasW);
+        } else {
+          extraPadY = Math.round(canvasW / aspectRatio - canvasH);
+        }
+      }
+      const outputW = canvasW + extraPadX;
+      const outputH = canvasH + extraPadY;
 
       canvas.width = Math.max(1, outputW);
       canvas.height = Math.max(1, outputH);
@@ -446,11 +456,10 @@
         ctx.fillStyle = design.bgColor;
         ctx.fillRect(0, 0, outputW, outputH);
       }
-      ctx.translate(offsetX, offsetY);
 
       // 2. Draw photo
-      const imgX = sidePad;
-      const imgY = topPad;
+      const imgX = sidePad + Math.round(extraPadX / 2);
+      const imgY = topPad + Math.round(extraPadY / 2);
 
       if (design.shadow && (sidePad > 0 || topPad > 0)) {
         ctx.save();
@@ -500,10 +509,10 @@
       const leftTop = design.showCamera ? (exif.camera || "").trim() : "";
       const leftBottom = design.showLens ? (exif.lens || "").trim() : "";
 
-      const footerY = topPad + photoH;
+      const footerY = topPad + extraPadY + photoH;
       const contentPadX = sidePad > 0 ? sidePad : Math.round(0.034 * ref);
       const textAreaLeft = contentPadX;
-      const textAreaRight = canvasW - contentPadX;
+      const textAreaRight = outputW - contentPadX;
       const textAreaW = Math.max(10, textAreaRight - textAreaLeft);
 
       const mainSizeBase = Math.round(0.029 * ref * fontMult);
@@ -514,7 +523,7 @@
 
       // 4. Layout & draw text
       if (isCenter) {
-        const cx = canvasW / 2;
+        const cx = outputW / 2;
         const line1 = leftTop;
         const subItems = [];
         if (leftBottom) subItems.push(leftBottom);
@@ -641,7 +650,7 @@
           ctx.lineWidth = Math.max(1, ref * 0.0012);
           ctx.beginPath();
           ctx.moveTo(0, footerY);
-          ctx.lineTo(canvasW, footerY);
+          ctx.lineTo(outputW, footerY);
           ctx.stroke();
           ctx.restore();
         }
@@ -771,7 +780,7 @@
       const [exportFormat, setExportFormat] = useState("image/jpeg");
       const [exportQuality, setExportQuality] = useState(95);
       const [exportMaxDim, setExportMaxDim] = useState(0);
-      const [squareOutput, setSquareOutput] = useState(false);
+      const [aspectRatio, setAspectRatio] = useState(null);
       const [batchProgress, setBatchProgress] = useState(null);
 
       const canvasRef = useRef(null);
@@ -853,8 +862,8 @@
 
       useEffect(() => {
         if (!canvasRef.current || !activeImgObj) return;
-        renderFramedCanvas(canvasRef.current, activeImgObj, design, activeExif, 1600, squareOutput);
-      }, [activeImgObj, design, activeExif, fontsReady, squareOutput]);
+        renderFramedCanvas(canvasRef.current, activeImgObj, design, activeExif, 1600, aspectRatio);
+      }, [activeImgObj, design, activeExif, fontsReady, aspectRatio]);
 
       useEffect(() => {
         const onKeyDown = (e) => {
@@ -1118,7 +1127,7 @@
       const handleDownloadCurrent = async () => {
         if (!activeImgObj || batchProgress) return;
         const off = document.createElement("canvas");
-        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, squareOutput);
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, aspectRatio);
 
         const ext = getExtFromMime(exportFormat);
         const quality = exportFormat === "image/png" ? undefined : exportQuality / 100;
@@ -1141,7 +1150,7 @@
       const handleShareCurrent = async () => {
         if (!activeImgObj || batchProgress) return;
         const off = document.createElement("canvas");
-        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, squareOutput);
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, aspectRatio);
 
         const ext = getExtFromMime(exportFormat);
         const quality = exportFormat === "image/png" ? undefined : exportQuality / 100;
@@ -1193,7 +1202,7 @@
             await new Promise((r) => setTimeout(r, 0));
 
             const img = await loadImageElement(item.src);
-            renderFramedCanvas(off, img, design, item.exif, maxDim, squareOutput);
+            renderFramedCanvas(off, img, design, item.exif, maxDim, aspectRatio);
             const blob = await canvasToBlobAsync(off, exportFormat, quality);
             if (blob) {
               files.push(new File([blob], getUniqueName(item.name), { type: exportFormat }));
@@ -1240,7 +1249,7 @@
               await new Promise((r) => setTimeout(r, 0));
 
               const img = await loadImageElement(item.src);
-              renderFramedCanvas(off, img, design, item.exif, maxDim, squareOutput);
+              renderFramedCanvas(off, img, design, item.exif, maxDim, aspectRatio);
               const blob = await canvasToBlobAsync(off, exportFormat, quality);
               if (blob) {
                 zip.file(getUniqueName(item.name), blob);
@@ -1263,7 +1272,7 @@
               const item = items[i];
               setBatchProgress({ done: i, total: items.length, label: `保存中: ${item.name}` });
               const img = await loadImageElement(item.src);
-              renderFramedCanvas(off, img, design, item.exif, maxDim, squareOutput);
+              renderFramedCanvas(off, img, design, item.exif, maxDim, aspectRatio);
               const blob = await canvasToBlobAsync(off, exportFormat, quality);
               if (blob) {
                 const url = URL.createObjectURL(blob);
@@ -1290,7 +1299,7 @@
       const handleCopyClipboard = async () => {
         if (!activeImgObj) return;
         const off = document.createElement("canvas");
-        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, squareOutput);
+        renderFramedCanvas(off, activeImgObj, design, activeExif, exportMaxDim > 0 ? exportMaxDim : null, aspectRatio);
         try {
           const blob = await canvasToBlobAsync(off, "image/png");
           await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
@@ -1631,15 +1640,17 @@
                     <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">出力の形</h2>
                     <div className="grid grid-cols-2 gap-1.5">
                       {[
-                        { val: false, label: "元の比率" },
-                        { val: true, label: "正方形 1:1（Instagram用）" },
+                        { val: null, label: "元の比率" },
+                        { val: 1, label: "正方形 1:1" },
+                        { val: 4 / 5, label: "縦長 4:5" },
+                        { val: 1.91, label: "横長 1.91:1" },
                       ].map((opt) => (
                         <button
                           key={String(opt.val)}
                           type="button"
-                          onClick={() => setSquareOutput(opt.val)}
+                          onClick={() => setAspectRatio(opt.val)}
                           className={`rounded-lg border py-2 text-xs font-medium transition-colors cursor-pointer ${
-                            squareOutput === opt.val
+                            aspectRatio === opt.val
                               ? "border-blue-500 bg-blue-500/15 text-blue-300"
                               : "border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700"
                           }`}
@@ -1648,8 +1659,8 @@
                         </button>
                       ))}
                     </div>
-                    {squareOutput && (
-                      <p className="text-[11px] leading-relaxed text-slate-400">写真は切り取らず、背景色（ガラステンプレートではぼかし背景）で余白を足して正方形にします。プレビューにも反映されます。</p>
+                    {aspectRatio && (
+                      <p className="text-[11px] leading-relaxed text-slate-400">写真の上下または左右に余白を足し、下部のラベルまで含めた完成画像が選んだ比率になります。写真は切り取りません。プレビューにも反映されます。</p>
                     )}
                   </section>
 
