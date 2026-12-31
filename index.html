@@ -400,37 +400,59 @@
       }
 
       const isPortrait = photoH > photoW;
-      const ref = isPortrait ? Math.min(photoW * 1.15, Math.sqrt(photoW * photoH)) : photoW;
-
-      const outerPad = Math.round((design.outerPad / 1000) * ref);
-      const radius = Math.round((design.radius / 1000) * ref);
-      const footerH = Math.round(0.133 * ref * (design.footerScale / 100));
-      const fontMult = design.fontScale / 100;
-
       const isGlass = design.template === "glass";
       const isCenter = design.template === "center";
       const isAccent = design.template === "accent";
+      const fontMult = design.fontScale / 100;
 
-      const topPad = outerPad;
-      const sidePad = outerPad;
-      const bottomExtra = isGlass ? Math.round(outerPad * 0.45) : 0;
-
-      const canvasW = photoW + sidePad * 2;
-      const canvasH = topPad + photoH + footerH + bottomExtra;
-      // Pad around the photo itself (left/right or top/bottom) so that,
-      // with the footer label attached below, the finished image matches
-      // the target aspect ratio. The photo is never cropped.
-      let extraPadX = 0;
-      let extraPadY = 0;
-      if (aspectRatio && aspectRatio > 0) {
-        if (canvasW / canvasH < aspectRatio) {
-          extraPadX = Math.round(canvasH * aspectRatio - canvasW);
-        } else {
-          extraPadY = Math.round(canvasW / aspectRatio - canvasH);
+      // Layout is computed from a reference length `ref` that drives the
+      // footer height, font sizes and padding. Without a target aspect
+      // ratio it follows the photo width (softened for portraits). With a
+      // target ratio, ref is re-based on the finished image width so the
+      // label text keeps the same proportion of the output width whether
+      // the photo is portrait or landscape.
+      function computeLayout(ref) {
+        const outerPad = Math.round((design.outerPad / 1000) * ref);
+        const radius = Math.round((design.radius / 1000) * ref);
+        const footerH = Math.round(0.133 * ref * (design.footerScale / 100));
+        const topPad = outerPad;
+        const sidePad = outerPad;
+        const bottomExtra = isGlass ? Math.round(outerPad * 0.45) : 0;
+        const canvasW = photoW + sidePad * 2;
+        const canvasH = topPad + photoH + footerH + bottomExtra;
+        // Pad around the photo itself (left/right or top/bottom) so that,
+        // with the footer label attached below, the finished image matches
+        // the target aspect ratio. The photo is never cropped.
+        let extraPadX = 0;
+        let extraPadY = 0;
+        if (aspectRatio && aspectRatio > 0) {
+          if (canvasW / canvasH < aspectRatio) {
+            extraPadX = Math.round(canvasH * aspectRatio - canvasW);
+          } else {
+            extraPadY = Math.round(canvasW / aspectRatio - canvasH);
+          }
         }
+        return {
+          ref, outerPad, radius, footerH, topPad, sidePad, bottomExtra,
+          canvasW, canvasH, extraPadX, extraPadY,
+          outputW: canvasW + extraPadX,
+          outputH: canvasH + extraPadY,
+        };
       }
-      const outputW = canvasW + extraPadX;
-      const outputH = canvasH + extraPadY;
+
+      let layout = computeLayout(
+        isPortrait ? Math.min(photoW * 1.15, Math.sqrt(photoW * photoH)) : photoW
+      );
+      if (aspectRatio && aspectRatio > 0) {
+        // Two passes are enough for the footer height (which depends on
+        // ref) and the output width (which depends on the footer) to settle.
+        layout = computeLayout(layout.outputW);
+        layout = computeLayout(layout.outputW);
+      }
+      const {
+        ref, outerPad, radius, footerH, topPad, sidePad,
+        extraPadX, extraPadY, outputW, outputH,
+      } = layout;
 
       canvas.width = Math.max(1, outputW);
       canvas.height = Math.max(1, outputH);
